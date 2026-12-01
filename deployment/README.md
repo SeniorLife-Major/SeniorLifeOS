@@ -31,7 +31,7 @@ flowchart TD
 | Service | Image | Ports | Description |
 |---|---|---|---|
 | **`nginx`** | `nginx:alpine` | **`80:80`**, **`443:443`** | Reverse proxy, SSL/TLS termination, HTTP-to-HTTPS redirect, and ACME challenge support. |
-| **`backend`** | `ghcr.io/seniorlife-major/seniorlifeos:latest` | `127.0.0.1:8000:8000` *(local loopback)* | FastAPI application running Python 3.12, PaddleOCR, LangGraph workflows, and document vault. |
+| **`backend`** | `ghcr.io/seniorlife-major/seniorlifeos:latest` | `127.0.0.1:8000:8000` *(local loopback)* | FastAPI application on Python 3.12: the three LangGraph workflows (documents, doctor search, benefit schemes), the document vault, and the built web app. Photos are read by the Groq vision model; nothing is read by OCR on the server. |
 | **`db`** | `postgres:16-alpine` | `5432` *(internal)* | PostgreSQL 16 database storing vault tables, audit trails, and encrypted workflow checkpoints. |
 | **`clamav`** *(Optional)* | `clamav/clamav:latest` | `3310` *(internal)* | On-premise antivirus daemon for document scanning (`--profile clamav`). |
 
@@ -47,8 +47,8 @@ deployment/
 └── nginx/
     ├── nginx.conf            # Reverse proxy & SSL termination configuration
     └── ssl/
-        ├── cert.pem          # Public SSL certificate (pre-populated fallback)
-        ├── key.pem           # Private SSL key
+        ├── cert.pem          # Public SSL certificate (self-signed fallback)
+        ├── key.pem           # Its private key: committed to git, so for testing only (see section 4)
         └── README.md         # Instructions to replace with Let's Encrypt / CA certs
 ```
 
@@ -91,11 +91,14 @@ openssl rand -hex 16       # POSTGRES_PASSWORD (letters and digits only: it goes
 ```
 
 - **Required:** `POSTGRES_PASSWORD`, `JWT_SECRET`, `SENIORLIFE_HASH_KEY`, `SENIORLIFE_STORAGE_KEY`,
-  `SENIORLIFE_CHECKPOINT_KEY`, `GROQ_API_KEY` (doctor search always uses the AI model),
-  `GEOAPIFY_API_KEY` (places typed for a doctor search), `APIFY_API` (every doctor search asks
-  Practo live through Apify, about $0.05 each).
-- **Optional:** `OPENAI_API_KEY`, `GOOGLE_VISION_API_KEY`, `LANGSMITH_API_KEY`, and
-  `DOCTOR_FETCH_DAILY_USD` (the day's budget for live doctor searches, default `2.00`).
+  `SENIORLIFE_CHECKPOINT_KEY`, `GROQ_API_KEY` (doctor search always uses the AI model, and document
+  photos are read by the Groq vision model), `GEOAPIFY_API_KEY` (places typed for a doctor search),
+  `APIFY_API` (every doctor search asks Practo live through Apify, about $0.05 each).
+- **Optional:** `OPENAI_API_KEY`, `LANGSMITH_API_KEY`, and `DOCTOR_FETCH_DAILY_USD` (the day's
+  budget for live doctor searches, default `2.00`).
+- **No longer used:** `GOOGLE_VISION_API_KEY` (in `.env.example`) and `SENIORLIFE_CLOUD_OCR` (in
+  `docker-compose.yml`) are not read by the code since Google Vision was removed (2026-11-20).
+  Leave the key empty.
 - **Never change `SENIORLIFE_STORAGE_KEY` or `SENIORLIFE_CHECKPOINT_KEY`** once documents are stored:
   what was stored with one key can't be opened with another. Keep a copy of `.env` somewhere safe.
 - **`POSTGRES_PASSWORD` is taken only when the database volume is first created.** On a server that
@@ -124,11 +127,25 @@ docker compose up -d
 3. Once the database is ready, `backend` starts, runs **Alembic database migrations** (`alembic -c backend/alembic.ini upgrade head`), and starts the FastAPI Uvicorn server.
 4. Once the backend passes health check, `nginx` starts, serving HTTPS on port 443 with HTTP-to-HTTPS redirect on port 80.
 
+### What is kept, and where
+- `seniorlife_postgres_data`: the database. It holds accounts, documents (ID numbers masked),
+  searches and checks for 30 days, the audit trail, and encrypted paused workflows.
+- `seniorlife_document_vault_data`: the uploaded files, AES-256-GCM encrypted.
+- **Not on a volume:** the saved doctor list and the day's spending record for live doctor searches
+  (`/app/var/providers/` inside the backend container). They start empty whenever the container is
+  recreated, so the first searches have no saved doctors to fall back on.
+
+### Virus scanning (optional)
+The `clamav` service starts only with its profile, and the backend uses it only when told to:
+1. In `docker-compose.yml`, set `SENIORLIFE_VIRUS_SCANNER: "clamav"`. To refuse uploads whenever no
+   scan could be made, also set `SENIORLIFE_SCAN_REQUIRED: "true"`.
+2. Start it with `docker compose --profile clamav up -d`.
+
 ---
 
 ## 4. SSL / HTTPS Configuration
 
-The deployment includes a default self-signed certificate in `nginx/ssl/` so HTTPS works immediately for testing.
+The deployment includes a default self-signed certificate in `nginx/ssl/` so HTTPS works immediately for testing. Its private key (`key.pem`) is committed to git, so anyone can read it: replace both files before real use.
 
 ### Using Real Let's Encrypt / CA Certificates:
 
